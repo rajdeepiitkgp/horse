@@ -1,0 +1,215 @@
+/*
+ * rig.js: skeleton, skin weights and the final skinned geometry.
+ *
+ * Every bone is bound with no rotation, so its axes match the horse's: rotating
+ * about z bends a joint in side view, about y turns it, about x rolls it.
+ */
+(function () {
+  'use strict';
+  const E = window.Equus, { clamp, lerp, smooth } = E.math, H = E.headPoint;
+
+  // name, parent, joint position (right-hand side for paired bones)
+  const CORE = [
+    ['root', null, [0.05, 1.35, 0]],
+    ['loin', 'root', [-0.12, 1.42, 0]],
+    ['pelvis', 'loin', [-0.34, 1.46, 0]],
+    ['chest', 'root', [0.25, 1.40, 0]],
+    ['neck1', 'chest', [0.56, 1.36, 0]],
+    ['neck2', 'neck1', [0.70, 1.47, 0]],
+    ['neck3', 'neck2', [0.83, 1.60, 0]],
+    ['neck4', 'neck3', [0.96, 1.715, 0]],
+    ['neck5', 'neck4', [1.07, 1.80, 0]],
+    ['head', 'neck5', [1.155, 1.855, 0]],
+    ['jaw', 'head', H(0.10, -0.07)],
+    ['tail1', 'pelvis', [-0.72, 1.515, 0]],
+    ['tail2', 'tail1', [-0.80, 1.485, 0]],
+    ['tail3', 'tail2', [-0.855, 1.425, 0]],
+    ['tail4', 'tail3', [-0.878, 1.340, 0]],
+    ['tail5', 'tail4', [-0.886, 1.240, 0]]
+  ];
+  const PAIRED = [
+    ['ear', 'head', E.EAR.base],
+    ['scapula', 'chest', [0.47, 1.47, 0.130]],
+    ['humerus', 'scapula', [0.745, 1.13, 0.155]],
+    ['radius', 'humerus', [0.455, 0.945, 0.160]],
+    ['fcannon', 'radius', [0.522, 0.495, 0.144]],
+    ['fpastern', 'fcannon', [0.517, 0.205, 0.140]],
+    ['fhoof', 'fpastern', [0.587, 0.085, 0.140]],
+    ['femur', 'pelvis', [-0.545, 1.255, 0.120]],
+    ['tibia', 'femur', [-0.365, 0.985, 0.155]],
+    ['hcannon', 'tibia', [-0.735, 0.585, 0.150]],
+    ['hpastern', 'hcannon', [-0.738, 0.207, 0.142]],
+    ['hhoof', 'hpastern', [-0.668, 0.085, 0.142]]
+  ];
+  const JOINTS = CORE.map(([n, p, at]) => ({ n, p, at }));
+  for (const [sfx, s] of [['R', 1], ['L', -1]]) for (const [n, p, at] of PAIRED) {
+    const parent = PAIRED.some(q => q[0] === p) ? p + sfx : p;
+    JOINTS.push({ n: n + sfx, p: parent, at: [at[0], at[1], at[2] * s] });
+  }
+  const BONE = {}; JOINTS.forEach((j, i) => { BONE[j.n] = i; });
+  E.JOINTS = JOINTS; E.BONE = BONE;
+
+  // Splits weight 1 along a chain of bones; joints are [position, half-width] on a loft.
+  function chain(out, scale, k, bones, joints) {
+    let left = scale;
+    for (let i = 0; i < bones.length; i++) {
+      const s = i < joints.length ? smooth(joints[i][0] - joints[i][1], joints[i][0] + joints[i][1], k) : 0;
+      out[bones[i]] = (out[bones[i]] || 0) + left * (1 - s);
+      left *= s;
+    }
+  }
+  const SPINE = ['pelvis', 'loin', 'root', 'chest', 'neck1', 'neck2', 'neck3', 'neck4', 'neck5', 'head'];
+  const SPINE_J = [[4.1, 0.9], [5.5, 0.8], [7.6, 1.1], [10.1, 1.5], [11.4, 0.9], [12.9, 0.9], [14.2, 0.8], [15.4, 0.7], [16.5, 0.6]];
+
+  // The topline from withers to forehead, tabulated once.
+  let topline = null;
+  const topAt = x => {
+    if (!topline) topline = Array.from({ length: 97 }, (_, i) => E.skinTop(0.35 + i * 0.01, 0));
+    const f = clamp((x - 0.35) * 100, 0, 95.999), i = Math.floor(f); return lerp(topline[i], topline[i + 1], f - i);
+  };
+  E.topAt = topAt;
+
+  function weights(x, y, z, S) {
+    const w = {}, side = z >= 0 ? 'R' : 'L', az = Math.abs(z), L = E.locate(x, y, z), t = L.trunk;
+
+    let head = smooth(-0.035, 0.035, t.d - L.head.d);
+    const off = smooth(0.0, 0.06, az);              // the midline belongs to the trunk
+    let fore = x > 0.1 && x < 1 ? smooth(-0.080, 0.070, t.d - L.fore.d) * off : 0;
+    let hind = x < 0 ? smooth(-0.065, 0.065, t.d - L.hind.d) * off : 0;
+    if (y < 0.82) { fore = x > 0 ? 1 : 0; hind = x > 0 ? 0 : 1; head = 0; }
+
+    // Skin over the shoulder blade and the thigh rides on them, fading into the trunk.
+    const blade = Math.hypot(((x - 0.60) * 0.62 + (y - 1.27) * -0.78) / 0.30, ((x - 0.60) * 0.78 + (y - 1.27) * 0.62) / 0.19);
+    const shoulder = smooth(1.15, 0.35, blade) * smooth(0.04, 0.15, az) * 0.92;
+    const thighR = Math.hypot((x + 0.56) / 0.31, (y - 1.10) / 0.33);
+    const thigh = smooth(1.15, 0.45, thighR) * smooth(0.03, 0.13, az) * 0.92;
+    const upperF = Math.max(fore, x > 0.1 ? shoulder : 0), upperH = Math.max(hind, x < 0 ? thigh : 0);
+
+    const rest = Math.max(0, 1 - head);
+    const trunk = rest * (1 - upperF) * (1 - upperH);
+    chain(w, trunk, t.k, SPINE, SPINE_J);
+    if (head > 0) w.head = (w.head || 0) + head;
+    if (rest > 0 && upperF > 0) {
+      const f = rest * upperF, hum = smooth(1.30, 1.08, y), arm = fore / Math.max(upperF, 1e-6);
+      const kk = Math.max(L.fore.k, y < 0.82 ? 2.9 : 0) * arm + (1 - arm) * 0;
+      w['scapula' + side] = (w['scapula' + side] || 0) + f * (1 - hum);
+      chain(w, f * hum, kk, ['humerus', 'radius', 'fcannon', 'fpastern', 'fhoof'].map(b => b + side), [[2.0, 0.85], [7.0, 0.75], [12.05, 0.55], [14.35, 0.45]]);
+    }
+    if (rest > 0 && upperH > 0) {
+      const h = rest * upperH, leg = hind / Math.max(upperH, 1e-6);
+      chain(w, h, Math.max(L.hind.k, y < 0.82 ? 3.5 : 0) * leg, ['femur', 'tibia', 'hcannon', 'hpastern', 'hhoof'].map(b => b + side), [[3.70, 1.90], [7.95, 0.75], [13.05, 0.55], [15.35, 0.45]]);
+    }
+    // The stump each ear grows from follows the ear about halfway.
+    let pit = 0;                                    // floor of the ear's hollow
+    if (w.head > 0 && y > 1.93 && az > 0.02) {
+      const up = E.EAR.up, dx = x - E.EAR.base[0], dy = y - E.EAR.base[1], dz = az - E.EAR.base[2], t = dx * up[0] + dy * up[1] + dz * up[2];
+      const off2 = Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - t * t)), e = smooth(-0.012, 0.030, t) * smooth(0.050, 0.030, off2) * 0.9 * w.head;
+      if (e > 0) { w['ear' + side] = e; w.head -= e; }
+      const o = E.EAR.open; pit = smooth(0.006, 0.022, t) * smooth(-0.022, -0.004, dx * o[0] + dy * o[1] + dz * o[2]) * smooth(0.040, 0.030, off2);
+    }
+    // Lower jaw: a clean line at the lips, softening towards the cheek.
+    if (w.head > 0) {
+      const [s, f] = E.toHead(x, y), line = -0.064 - 0.10 * smooth(0.54, 0.25, s), soft = 0.004 + 0.045 * smooth(0.56, 0.30, s);
+      const j = smooth(line + soft, line - soft, f) * smooth(0.12, 0.34, s) * w.head;
+      w.jaw = j; w.head -= j;
+    }
+
+    const list = Object.entries(w).filter(e => e[1] > 0.004).sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const sum = list.reduce((a, e) => a + e[1], 0) || 1;
+    for (let i = 0; i < 4; i++) { S.i[i] = i < list.length ? BONE[list[i][0]] : 0; S.w[i] = i < list.length ? list[i][1] / sum : 0; }
+
+    // Which way the hair lies, and texture coordinates that follow it.
+    const limb = Math.max(fore, hind), q = fore >= hind ? L.fore : L.hind;
+    const lay = Math.max(limb, x > 1 ? smooth(-0.11, 0.10, t.d - L.head.d) : 0);   // softer than the skinning blend
+    // Below zero: skin the mane and forelock grow from, coloured like them.
+    const crest = az < 0.05 && x > 0.36 && x < 1.30 ? smooth(-0.022, -0.008, z) * smooth(0.038, 0.018, z) * smooth(0.36, 0.44, x) * smooth(1.285, 1.262, x) * smooth(-0.04, -0.02, y - topAt(x)) : 0;
+    S.leg = limb; S.head = head; S.pit = pit > 0 ? pit : -crest;
+    const tilt = 0.42, ct = Math.cos(tilt), st = Math.sin(tilt);
+    S.uvA = [-t.along * ct + t.around * st, t.along * st + t.around * ct];
+    const o = x > 1 && y > 1.2 ? L.head : q;
+    S.uvB = [o.along, o.around + (o === L.head ? 1.7 : 0)];
+    S.mix = lay;
+    const back = [-t.dir[0], -t.dir[1] - 0.45, 0], d = o.dir;
+    S.flow = [0, 1, 2].map(i => back[i] * (1 - S.mix) + d[i] * S.mix);
+  }
+
+  E.weightsAt = weights;
+  // Bones along the dock, k counting its joints from the root. Skin and tail hair both use this, so they move as one.
+  E.dockWeights = (k, S) => {
+    const t = {}; chain(t, 1, k, ['pelvis', 'tail1', 'tail2', 'tail3', 'tail4', 'tail5'], [[0.0, 0.5], [1.0, 0.5], [2.0, 0.5], [3.0, 0.5], [4.0, 0.5]]);
+    const l = Object.entries(t).filter(e => e[1] > 0.004).sort((a, b) => b[1] - a[1]).slice(0, 4), sum = l.reduce((a, e) => a + e[1], 0);
+    for (let i = 0; i < 4; i++) { S.i[i] = i < l.length ? BONE[l[i][0]] : 0; S.w[i] = i < l.length ? l[i][1] / sum : 0; }
+  };
+
+  /* Joins the body and ears into one geometry with skinning, hair direction and
+     per-vertex coat data: aCoat = (occlusion, leg, head, inside of ear). */
+  E.buildGeometry = function (THREE, body) {
+    const ears = [E.buildEar(1), E.buildEar(-1)], dock = E.buildDock();
+    const N = body.count + ears[0].count + ears[1].count + dock.count;
+    const pos = new Float32Array(N * 3), nor = new Float32Array(N * 3), tan = new Float32Array(N * 4);
+    const curve = new Float32Array(N); curve.set(body.curve);
+    const uv = new Float32Array(N * 2), uvB = new Float32Array(N * 3), coat = new Float32Array(N * 4);
+    const si = new Uint8Array(N * 4), sw = new Float32Array(N * 4);
+    const S = { i: [0, 0, 0, 0], w: [0, 0, 0, 0] };
+    const put = (v, flow) => {
+      const n = [nor[v * 3], nor[v * 3 + 1], nor[v * 3 + 2]], d = flow[0] * n[0] + flow[1] * n[1] + flow[2] * n[2];
+      let t = flow.map((f, i) => f - d * n[i]), l = Math.hypot(...t);
+      if (l < 1e-3) { t = [n[1], -n[0], 0]; l = Math.hypot(...t) || 1; }
+      tan.set([t[0] / l, t[1] / l, t[2] / l, 1], v * 4);
+    };
+    pos.set(body.position); nor.set(body.normal);
+    for (let v = 0; v < body.count; v++) {
+      weights(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2], S);
+      si.set(S.i, v * 4); sw.set(S.w, v * 4);
+      uv.set(S.uvA, v * 2); uvB.set([S.uvB[0], S.uvB[1], S.mix], v * 3);
+      coat.set([body.ao[v] * (1 - 0.8 * Math.max(0, S.pit)), S.leg, S.head, S.pit], v * 4);
+      put(v, S.flow);
+    }
+    const index = Array.from(body.index);
+    let o = body.count;
+    ears.forEach((e, k) => {
+      pos.set(e.position, o * 3); nor.set(e.normal, o * 3);
+      for (let v = 0; v < e.count; v++) {
+        const w = o + v;
+        si[w * 4] = BONE[k ? 'earL' : 'earR']; sw[w * 4] = 1;
+        const a = e.position[v * 3] * 1.0 + e.position[v * 3 + 2], b = e.position[v * 3 + 1];
+        uv.set([b, a], w * 2); uvB.set([b, a, 1], w * 3);
+        coat.set([e.ao[v], 0, 1, e.inside[v] ? 1 : 0.35], w * 4);
+        put(w, e.up);
+      }
+      for (const i of e.index) index.push(i + o);
+      o += e.count;
+    });
+    pos.set(dock.position, o * 3); nor.set(dock.normal, o * 3);
+    for (let v = 0; v < dock.count; v++) {
+      const w = o + v, k = dock.along[v]; E.dockWeights(k, S); si.set(S.i, w * 4); sw.set(S.w, w * 4);
+      uv.set([k * 0.07, pos[w * 3 + 2]], w * 2); uvB.set([k * 0.07, pos[w * 3 + 2], 1], w * 3);
+      const under = smooth(0.15, 0.95, k); coat.set([lerp(0.95, 0.6, under), 0, 0, 1 + under], w * 4); put(w, [-0.3, -1, 0]);   // above 1: turning into tail hair
+    }
+    for (const i of dock.index) index.push(i + o);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    g.setAttribute('tangent', new THREE.BufferAttribute(tan, 4));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setAttribute('aHair', new THREE.BufferAttribute(uvB, 3));
+    g.setAttribute('aCoat', new THREE.BufferAttribute(coat, 4));
+    g.setAttribute('aCurve', new THREE.BufferAttribute(curve, 1));
+    g.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
+    g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
+    g.setIndex(new THREE.BufferAttribute(new Uint32Array(index), 1));
+    return g;
+  };
+
+  E.buildSkeleton = function (THREE) {
+    const bones = JOINTS.map(j => { const b = new THREE.Bone(); b.name = j.n; return b; });
+    JOINTS.forEach((j, i) => {
+      const p = j.p === null ? null : JOINTS[BONE[j.p]];
+      bones[i].position.set(...j.at.map((v, k) => v - (p ? p.at[k] : 0)));
+      if (p) bones[BONE[j.p]].add(bones[i]);
+    });
+    bones[0].updateMatrixWorld(true);
+    const by = {}; JOINTS.forEach((j, i) => { by[j.n] = bones[i]; });
+    return { skeleton: new THREE.Skeleton(bones), bones: by, root: bones[0] };
+  };
+})();
