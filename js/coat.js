@@ -63,6 +63,23 @@
       return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),
                  mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+vec3(1,1,1)),f.x),f.y),f.z); }
     float fbm(vec3 p){ return vnoise(p)*.5 + vnoise(p*2.03+7.1)*.25 + vnoise(p*4.1+3.7)*.125 + vnoise(p*8.3+1.3)*.0625; }`;
+  /* The same noise for phones: the lattice of random values kept in a small block of texture, so one
+     lookup stands in for eight hashes. Cells -8 to 55, where the large patterns lie, hold the very same values. */
+  let block = null;
+  E.noise = function (THREE, quality) {
+    if (quality !== 'low') return { glsl: E.NOISE, uniforms: {} };
+    if (!block) {
+      const N = 64, d = new Uint8Array(N * N * N), f = Math.fround, fract = v => f(v - Math.floor(v)), at = i => i < 56 ? i : i - N;
+      const K = [0.1031, 0.1030, 0.0973].map(k => Float32Array.from({ length: N }, (_, i) => fract(f(at(i) * f(k)))));
+      for (let z = 0, o = 0; z < N; z++) for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        const a = K[0][x], b = K[1][y], c = K[2][z], s = f(a * (b + 33.33) + b * (a + 33.33) + c * (c + 33.33));
+        d[o++] = Math.min(255, Math.round(fract(f(f(a + b + 2 * s) * f(c + s))) * 255));
+      }
+      block = new THREE.Data3DTexture(d, N, N, N); block.format = THREE.RedFormat; block.unpackAlignment = 1;
+      block.minFilter = block.magFilter = THREE.LinearFilter; block.wrapS = block.wrapT = block.wrapR = THREE.RepeatWrapping; block.needsUpdate = true;
+    }
+    return { glsl: 'uniform highp sampler3D tBlock;\n' + E.NOISE.replace(/float vnoise[\s\S]*?f\.z\); }/, 'float vnoise(vec3 p){ vec3 i = floor(p), f = fract(p); return textureLod(tBlock, (i + f*f*(3.-2.*f) + .5) / 64., 0.).r; }'), uniforms: { tBlock: { value: block } } };
+  };
 
   const HEADV = E.HEAD, EY = E.EYE, f3 = v => v.map(x => x.toFixed(5)).join(',');
   // Veins that stand out under a fine summer coat, as lines in side view.
@@ -88,7 +105,6 @@
     uniform sampler2D tHair;
     uniform vec3 cBody, cTop, cLow, cPoint, cMuzzle, cHair; uniform vec4 uCoat; /* points, dapple, gloss, patch */
     uniform vec2 uFace; uniform vec4 uLegs; uniform float uFold;
-    ${E.NOISE}
     // Distance to the nearest and second nearest cell centre, for dapples.
     vec2 cells(vec3 p){ vec3 i = floor(p), f = fract(p); float a = 9., b = 9.;
       for (int x=-1;x<=1;x++) for (int y=-1;y<=1;y++) for (int z=-1;z<=1;z++) {
@@ -113,7 +129,8 @@
     }
     struct Coat { vec3 color; float hoof; float bare; float white; float spec; };
     Coat paint(vec3 p, vec3 n, float leg, float head, float ear, float strand, float tuft) {
-      Coat o; float az = abs(p.z), dock = max(ear - 1., -ear); ear = ear > 1. ? 0. : max(0., ear);   // above 1: the dock; below 0: under the mane
+      Coat o; float az = abs(p.z), soft = max(0., ear - 3.); ear = ear > 2.5 ? 0. : ear;   // from 3: sheath or udder
+      float dock = max(ear - 1., -ear); ear = ear > 1. ? 0. : max(0., ear);   // above 1: the dock; below 0: under the mane
       float n1 = fbm(p*vec3(3.1,3.1,3.1)+2.), n2 = fbm(p*vec3(17.)), n3 = vnoise(p*vec3(120.,34.,120.));
       vec2 hd = p.xy - vec2(${HEADV.x.toFixed(4)},${HEADV.y.toFixed(4)});
       float hs = hd.x*${HEADV.ax.toFixed(5)} + hd.y*${HEADV.ay.toFixed(5)}, hf = hd.x*${HEADV.nx.toFixed(5)} + hd.y*${HEADV.ny.toFixed(5)};
@@ -180,12 +197,15 @@
       // Bare dark skin under the tail, and hair closing over the dock.
       c = mix(c, cMuzzle, .8*band(.058,.022,az + (n2-.47)*.02)*band(-.735,-.775,p.x)*band(1.04,1.16,p.y)*(1.-max(0.,dock)));
       c = mix(c, cHair, band(.25,.60,dock + (n3-.5)*.5 + (n2-.47)*.5)*band(0.,.2,dock));
+      // The thin skin of sheath and udder: dark, or pink under white hair, with hardly any hair on it.
+      float thin = band(.05,.75,soft + ((n2-.47)*.5 + (tuft-.45)*.25*(1.-soft))*band(0.,.25,soft));
+      c = mix(c, mix(cMuzzle*1.25, vec3(.36,.22,.19), w)*(.86+.30*n2), thin*.88); bare = max(bare, thin*.85);
       o.color = c; o.bare = bare; o.white = w; o.spec = uCoat.z*(1.-w*.35);
       return o;
     }`;
 
-  E.createCoat = function (THREE) {
-    const u = {
+  E.createCoat = function (THREE, quality) {
+    const noise = E.noise(THREE, quality), u = {
       tHair: { value: hairTexture(THREE, 512) },
       cBody: { value: new THREE.Color() }, cTop: { value: new THREE.Color() }, cLow: { value: new THREE.Color() }, cPoint: { value: new THREE.Color() }, cMuzzle: { value: new THREE.Color() }, cHair: { value: new THREE.Color() },
       uCoat: { value: new THREE.Vector4() }, uFace: { value: new THREE.Vector2() }, uLegs: { value: new THREE.Vector4() },
@@ -194,7 +214,7 @@
     const mat = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.5, metalness: 0, anisotropy: 0.55, sheen: 0.35, sheenRoughness: 0.45, sheenColor: '#6b4a33', envMapIntensity: 1 });
     mat.shadowSide = THREE.FrontSide;   // cast by the sunlit skin: from the far side, light would slip in where leg and belly touch
     mat.onBeforeCompile = s => {
-      Object.assign(s.uniforms, u);
+      Object.assign(s.uniforms, u, noise.uniforms);
       s.vertexShader = s.vertexShader
         .replace('#include <common>', `#include <common>
           attribute vec3 aHair; attribute vec4 aCoat; attribute float aCurve; varying float vCurve;
@@ -209,7 +229,7 @@
             transformed += normal * uTwitch.w * .0045 * exp(-d * 55.) * sin(uTime * 62. - sqrt(d) * 60.);
           }`);
       s.fragmentShader = s.fragmentShader
-        .replace('#include <common>', `#include <common>\n${PAINT}\nCoat gCoat; vec4 gHair, gTuft;`)
+        .replace('#include <common>', `#include <common>\n${noise.glsl}\n${PAINT}\nCoat gCoat; vec4 gHair, gTuft;`)
         .replace('#include <color_fragment>', `
           { // two layings of the strand texture, blended where limb and trunk meet
             vec4 a = texture2D(tHair, vHairA * vec2(9., 15.), -.7), b = texture2D(tHair, vHair.xy * vec2(10., 17.), -.7);

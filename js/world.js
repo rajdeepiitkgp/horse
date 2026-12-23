@@ -88,7 +88,7 @@
     }`;
 
   E.createWorld = function (THREE, renderer, scene, quality) {
-    const HI = quality !== 'low', C = h => new THREE.Color(h);
+    const HI = quality !== 'low', C = h => new THREE.Color(h), hash = E.noise(THREE, quality);
     const U = {
       uSun: { value: new THREE.Vector3(0, 1, 0) }, uZenith: { value: C('#fff') }, uHorizon: { value: C('#fff') }, uHaze: { value: C('#fff') }, uGlow: { value: C('#fff') },
       uCloud: { value: C('#fff') }, uShade: { value: C('#fff') }, uSunC: { value: C('#fff') }, uFar: { value: C('#fff') }, uGlowK: { value: 0.4 }, uDrift: { value: 0 },
@@ -98,14 +98,14 @@
     };
 
     let ns = 23; const noise = new THREE.DataTexture(Uint8Array.from({ length: 65536 }, () => (ns = (ns * 16807) % 2147483647) >> 12 & 255), 256, 256, THREE.RedFormat);
-    noise.wrapS = noise.wrapT = THREE.RepeatWrapping; noise.minFilter = noise.magFilter = THREE.LinearFilter; noise.needsUpdate = true; U.tNoise = { value: noise };
+    noise.wrapS = noise.wrapT = THREE.RepeatWrapping; noise.minFilter = noise.magFilter = THREE.LinearFilter; noise.needsUpdate = true; U.tNoise = { value: noise }; Object.assign(U, hash.uniforms);
 
     // Sky dome with the far landscape painted in; it travels with the camera and is drawn last,
     // at the far plane, so that only the pixels nothing else covers are worked out.
     const dome = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, uniforms: U,
       vertexShader: 'varying vec3 vD; void main(){ vD = position; vec4 p = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.); gl_Position = p.xyww; }',
-      fragmentShader: `#include <common>\n${E.NOISE}\n${SKY}\nvarying vec3 vD; void main(){ gl_FragColor = vec4(landscape(normalize(vD)), 1.);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n
+      fragmentShader: `#include <common>\n${hash.glsl}\n${SKY}\nvarying vec3 vD; void main(){ gl_FragColor = vec4(landscape(normalize(vD)), 1.);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n
         gl_FragColor.rgb += (h31(vec3(gl_FragCoord.xy, 1.)) - .5) / 255.; }`
     }));
     dome.frustumCulled = false; dome.renderOrder = 4; scene.add(dome);
@@ -114,7 +114,7 @@
     const envScene = new THREE.Scene(), envMat = new THREE.ShaderMaterial({
       side: THREE.BackSide, uniforms: Object.assign({ uLit: { value: C('#666') } }, U),
       vertexShader: 'varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
-      fragmentShader: `#include <common>\n${E.NOISE}\n${SKY}\nuniform vec3 uLit; varying vec3 vD; void main(){ vec3 d = normalize(vD); vec3 c = skyColor(vec3(d.x, max(d.y, 0.), d.z), 0.);
+      fragmentShader: `#include <common>\n${hash.glsl}\n${SKY}\nuniform vec3 uLit; varying vec3 vD; void main(){ vec3 d = normalize(vD); vec3 c = skyColor(vec3(d.x, max(d.y, 0.), d.z), 0.);
         gl_FragColor = vec4(mix(c, uLit, smoothstep(.015, -.05, d.y)), 1.); }`
     });
     envScene.add(new THREE.Mesh(new THREE.SphereGeometry(10, 32, 24), envMat));
@@ -253,7 +253,7 @@
       return out.setRGB(clamp(1.60475 * x - 0.53108 * y - 0.07367 * z, 0, 1), clamp(-0.10208 * x + 1.10813 * y - 0.00605 * z, 0, 1), clamp(-0.00327 * x - 0.07276 * y + 1.07602 * z, 0, 1));
     };
     const lin = (a, b, t, out) => out.set(a).lerp(new THREE.Color(b), t);
-    let envDirty = 0;
+    let envDirty = 0; const tint = new THREE.Color(), grey = new THREE.Color();
     api.setHour = (hour, now) => {
       api.hour = hour;
       const k = (hour - 6) / 14, el = 58 * Math.sin(Math.PI * clamp(k, -0.02, 1.02)), az = 1.05 + (k - 0.5) * 2.9;
@@ -267,10 +267,12 @@ scene.environmentIntensity = lerp(a.env, b.env, t); U.uSunC.value.copy(sun.color
       U.uSkyLight.value.copy(U.uZenith.value).lerp(U.uHorizon.value, 0.45).multiplyScalar(0.95);
       // Light bounced off the meadow: its own green, lit by sun and sky.
       const up = Math.max(0.05, U.uSun.value.y), lit = envMat.uniforms.uLit.value;
-      lit.copy(U.uGrassB.value).multiply(new THREE.Color().copy(sun.color).multiplyScalar(sun.intensity * up / Math.PI).add(U.uSkyLight.value)).multiplyScalar(0.8);
+      const grass = tint.copy(U.uGrassB.value).multiply(new THREE.Color().copy(sun.color).multiplyScalar(sun.intensity * up / Math.PI).add(U.uSkyLight.value)).multiplyScalar(0.8);
+      // Seen from below, a coat gathers light from soil and dry stems too, so what reaches it is less green.
+      lit.copy(grass).lerp(grey.setScalar(grass.r * 0.30 + grass.g * 0.59 + grass.b * 0.11), 0.45);
       U.uGroundLight.value.copy(lit).multiplyScalar(1.1);
       // Far grass fades into this. Fog is added after tone mapping, so the fog gets the mapped colour.
-      U.uFar.value.copy(lit).multiplyScalar(0.92).lerp(U.uHaze.value, 0.12);
+      U.uFar.value.copy(grass).multiplyScalar(0.92).lerp(U.uHaze.value, 0.12);
       mapped(U.uFar.value, renderer.toneMappingExposure, scene.fog.color);
       envDirty = now ? 2 : Math.max(envDirty, 1);
       if (now) api.refresh();

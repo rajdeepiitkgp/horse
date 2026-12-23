@@ -22,6 +22,33 @@
   const GAITS = ['stand', 'walk', 'trot', 'canter', 'gallop'];
   const LABEL = { stand: 'Standing', walk: 'Walk', trot: 'Trot', canter: 'Canter', gallop: 'Gallop' };
 
+  /* Chooses how much detail to draw from how long frames take; step 0 is the most.
+     Two slow seconds take it a step down and four quick ones a step up. A step that proved too
+     much is left alone for a while. If two steps down have hardly helped, something else sets the
+     pace, such as a battery saver holding the screen to 30 frames a second: then the detail
+     comes back, and stays for a minute or more. */
+  E.createPacer = function (steps, start) {
+    const wait = Array(steps).fill(30), until = Array(steps).fill(0), last = steps - 1;
+    let clock = 0, settle = 2, frames = 0, spent = 0, slow = 0, quick = 0, from = null, hold = 0, rest = 60;
+    const api = { step: start };
+    const move = to => { api.step = to; settle = 0.6; slow = quick = 0; return true; };   // the first moments after a change are always slow
+    api.tick = dt => {
+      clock += dt; if (settle > 0) { settle -= dt; return false; }
+      frames++; spent += dt; if (spent < 1) return false;
+      const ms = spent / frames * 1000, s = api.step; frames = spent = 0;
+      slow = ms > 22 ? slow + 1 : 0; quick = ms < 18.5 ? quick + 1 : 0;
+      if (!slow) from = null;
+      if (slow >= 2 && clock > hold) {
+        if (from && (s - from.step >= 2 || s === last) && ms > from.ms * 0.88) { hold = clock + rest; rest *= 3; const back = from.step; from = null; return move(back); }
+        if (s === last) return false;
+        from = from || { step: s, ms }; until[s] = clock + wait[s]; wait[s] = Math.min(600, wait[s] * 2);
+        return move(s + 1);
+      }
+      return quick >= 4 && s > 0 && clock > until[s - 1] ? move(s - 1) : false;
+    };
+    return api;
+  };
+
   E.start = async function (THREE, OrbitControls) {
     const canvas = $('view'), coarse = matchMedia('(pointer: coarse)').matches, reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -32,21 +59,31 @@
     const bar = $('bar'), body = await E.buildBody(quality, p => { bar.style.width = (p * 92).toFixed(0) + '%'; bar.parentElement.setAttribute('aria-valuenow', Math.round(p * 92)); });
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(28, 1, 0.05, 1500);
     const world = E.createWorld(THREE, renderer, scene, quality);
-    const geometry = E.buildGeometry(THREE, body), rig = E.buildSkeleton(THREE), coat = E.createCoat(THREE);
+    const geometry = E.buildGeometry(THREE, body), rig = E.buildSkeleton(THREE), coat = E.createCoat(THREE, quality);
     const mesh = new THREE.SkinnedMesh(geometry, coat.material); mesh.frustumCulled = false; mesh.castShadow = mesh.receiveShadow = true;
     const horse = new THREE.Group(); horse.add(rig.root, mesh); horse.updateMatrixWorld(true); mesh.bind(rig.skeleton); scene.add(horse);
     const eyes = E.createEyes(THREE, rig.bones.head), M = E.createMotion(THREE, rig, horse), hair = E.createHair(THREE, rig, quality), sound = E.createSound();
     scene.add(hair.group); E.createWhiskers(THREE, rig.bones, hair.uniforms.uPixel);
 
     // --------------------------------------------------------------- settings
-    const state = { coat: store.get('coat', 'bay'), marks: store.get('marks', 'star'), hour: +store.get('hour', 15.8), slow: false, gait: 'stand', pending: null };
-    if (!E.COATS[state.coat]) state.coat = 'bay'; if (!E.MARKINGS[state.marks]) state.marks = 'star'; if (!(state.hour >= 6 && state.hour <= 20)) state.hour = 15.8;
+    const state = { coat: store.get('coat', 'bay'), marks: store.get('marks', 'star'), sex: store.get('sex', 'mare'), hour: +store.get('hour', 15.8), slow: false, gait: 'stand', pending: null };
+    if (!E.COATS[state.coat]) state.coat = 'bay'; if (!E.MARKINGS[state.marks]) state.marks = 'star'; if (!E.SEXES[state.sex]) state.sex = 'mare'; if (!(state.hour >= 6 && state.hour <= 20)) state.hour = 15.8;
     const lids = new THREE.Color();
     function dress() {
       coat.set(state.coat, state.marks); hair.set(state.coat);
       const c = E.COATS[state.coat]; eyes.lidMat.color.set(c.muzzle).lerp(lids.set(c.body), 0.25);
       document.querySelectorAll('[name=coat]').forEach(i => { i.checked = i.value === state.coat; }); document.querySelectorAll('[name=marks]').forEach(i => { i.checked = i.value === state.marks; });
       $('coatname').textContent = E.COATS[state.coat].name;
+    }
+    // Mare or stallion: a small mesh of its own on the same skeleton, made the first time it is wanted.
+    const parts = {};
+    async function sexed() {
+      const want = state.sex; document.querySelectorAll('[name=sex]').forEach(i => { i.checked = i.value === want; });
+      if (!parts[want]) {
+        const part = await E.buildParts(want, quality); if (parts[want]) return;
+        const m = parts[want] = new THREE.SkinnedMesh(E.buildPartGeometry(THREE, part, geometry), coat.material); m.frustumCulled = false; m.castShadow = m.receiveShadow = true; horse.add(m); m.bind(rig.skeleton, mesh.bindMatrix);
+      }
+      for (const k in parts) parts[k].visible = k === state.sex;
     }
     const clock = h => { const m = Math.round(h * 60 / 5) * 5; return Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0'); };
     function light(now) {
@@ -88,19 +125,12 @@
     }
 
     // -------------------------------------------------- frame rate and detail
-    const LEVELS = [[1, 1], [0.85, 0.7], [0.72, 0.45], [0.6, 0.25]]; let level = 0, slowT = 0, fastT = 0, retried = false, settle = 2, frames = 0, spent = 0;
-    function setRatio() { renderer.setPixelRatio(Math.min(devicePixelRatio || 1, quality === 'low' ? 1.6 : 2) * LEVELS[level][0]); }
-    function pace(dt) {
-      if (settle > 0) { settle -= dt; return; }       // the first moments are always slow
-      frames++; spent += dt; if (spent < 1.2) return;
-      const ms = spent / frames * 1000; frames = spent = 0;
-      slowT = ms > 25 ? slowT + 1 : 0;
-      fastT = ms < 18 ? fastT + 1 : 0;
-      if (slowT >= 2 && level < LEVELS.length - 1) { level++; slowT = 0; }
-      else if (fastT >= 5 && level > 0 && !retried) { level--; fastT = 0; retried = true; }   // one try back up, in case the slowness has passed
-      else return;
-      world.setDensity(LEVELS[level][1]); resize();
-    }
+    /* What gives way when frames come slowly: strands of hair and blades of grass, which are missed
+       the least, and sharpness, which costs the most but is never let far down. [pixels per CSS pixel at most, grass, hair] */
+    const STEPS = quality === 'low' ? [[2.4, 1, 1], [2, 0.8, 0.85], [1.7, 0.55, 0.65], [1.5, 0.35, 0.5], [1.25, 0.25, 0.4]] : [[2, 1, 1], [1.7, 0.75, 0.85], [1.5, 0.5, 0.65], [1.25, 0.3, 0.5], [1, 0.2, 0.4]];
+    const pacer = E.createPacer(STEPS.length, quality === 'low' ? 1 : 0);
+    function setRatio() { renderer.setPixelRatio(Math.min((devicePixelRatio || 1) * (pacer.step === STEPS.length - 1 ? 0.8 : 1), STEPS[pacer.step][0])); }
+    function setDetail() { world.setDensity(STEPS[pacer.step][1]); hair.setDetail(STEPS[pacer.step][2]); resize(); }
 
     // ---------------------------------------------------------------- pointer
     const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), zoneAt = new THREE.Vector3(), ground = new THREE.Plane(axisY, 0);
@@ -152,7 +182,7 @@
     const mark = p => { ring.position.set(p.x, 0.09, p.z); ring.visible = true; ring.material.opacity = 0.9; };
 
     // --------------------------------------------------------------- commands
-    function go(g) { M.goal = null; state.pending = null; M.target = SPEED[g]; if (g !== 'stand') M.grazing = false; $('live').textContent = LABEL[g]; sync(); }
+    function go(g) { if (!(g in SPEED)) return; M.goal = null; state.pending = null; M.target = SPEED[g]; if (g !== 'stand') M.grazing = false; $('live').textContent = LABEL[g]; sync(); }
     function act(name) {
       if (name === 'graze') { M.goal = null; if (M.grazing) M.grazing = false; else if (M.speed > 0 || M.target > 0) { M.target = 0; state.pending = 'graze'; } else M.grazing = true; sync(); return; }
       if (name === 'shake') { M.play('shake'); sound.snort(); return; }
@@ -167,6 +197,7 @@
     document.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => act(b.dataset.act)));
     document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => view(b.dataset.view)));
     $('coats').addEventListener('change', e => { state.coat = e.target.value; store.set('coat', state.coat); dress(); });
+    $('sexes').addEventListener('change', e => { state.sex = e.target.value; store.set('sex', state.sex); sexed(); });
     $('marks').addEventListener('change', e => { state.marks = e.target.value; store.set('marks', state.marks); dress(); });
     $('hour').addEventListener('input', e => { state.hour = +e.target.value; store.set('hour', state.hour); light(); });
     $('slow').addEventListener('click', e => { state.slow = !state.slow; e.currentTarget.setAttribute('aria-pressed', state.slow); });
@@ -214,7 +245,7 @@
     world.calm = reduced.matches; reduced.addEventListener('change', () => { world.calm = reduced.matches; });
     let prev = performance.now(), breathT = 0, statusText = '';
     function tick(now) {
-      const real = Math.min(0.1, (now - prev) / 1000); prev = now; pace(real);
+      const real = Math.min(0.1, (now - prev) / 1000); prev = now; if (pacer.tick(real)) setDetail();
       frame(Math.min(real, 0.05) * (state.slow ? 0.25 : 1), Math.min(real, 0.05));
       requestAnimationFrame(tick);
     }
@@ -261,14 +292,15 @@
     // ------------------------------------------------------------------ begin
     $('coats').insertAdjacentHTML('beforeend', Object.entries(E.COATS).map(([k, c]) => `<label title="${c.name}"><input type="radio" name="coat" id="coat-${k}" value="${k}"><span style="--a:${c.body};--b:${c.hair}"></span><b>${c.name}</b></label>`).join(''));
     $('marks').insertAdjacentHTML('beforeend', Object.entries(E.MARKINGS).map(([k, c]) => `<label><input type="radio" name="marks" id="marks-${k}" value="${k}"><span>${c.name}</span></label>`).join(''));
-    dress(); light(true); resize(); addEventListener('resize', () => { resize(); if (!own) view(focus, true); });
+    $('sexes').insertAdjacentHTML('beforeend', Object.entries(E.SEXES).map(([k, c]) => `<label><input type="radio" name="sex" id="sex-${k}" value="${k}"><span>${c.name}</span></label>`).join(''));
+    await sexed(); dress(); light(true); setDetail(); addEventListener('resize', () => { resize(); if (!own) view(focus, true); });
     M.update(1 / 60); hair.update(1 / 60, M, world.wind); view('horse', true); lastHeading = M.heading; lookAt.set(6, 1.7, 1); sync();
     bar.style.width = '100%';
     await renderer.compileAsync(scene, camera).catch(() => {});
     frame(1 / 60, 1 / 60);
     document.body.classList.add('ready'); $('loading').hidden = true;
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); $('loading').hidden = false; $('loadtext').textContent = 'The graphics context was lost. Reload the page to bring the horse back.'; });
-    E.app = { THREE, M, hair, world, coat, camera, controls, renderer, scene, state, rig, view, go, act, frame, pick, light, dress, resize, setLevel(i) { level = i; world.setDensity(LEVELS[i][1]); resize(); } };
+    E.app = { THREE, M, hair, world, coat, camera, controls, renderer, scene, state, rig, view, go, act, frame, pick, light, dress, sexed, resize, pacer, setLevel(i) { pacer.step = i; setDetail(); } };
     if (!E.paused) requestAnimationFrame(t => { prev = t; tick(t); });
   };
 })();

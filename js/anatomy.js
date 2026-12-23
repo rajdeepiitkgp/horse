@@ -475,6 +475,23 @@
     }
   });
 
+  /* What tells a mare from a stallion, at its natural, resting size: a small udder between
+     the thighs, or a sheath along the belly with the scrotum behind it. Kept apart from the
+     body, so that the two can be swapped without building the horse again. */
+  const apart = shape => { const n = ops.length; shape(); return ops.splice(n); };
+  const PARTS = {
+    mare: apart(() => {
+      ell([-0.455, 0.962, 0.031], [0.076, 0.031, 0.035], -4, 0.042);
+      cord([[-0.440, 0.939, 0.032, 0.0105], [-0.436, 0.923, 0.034, 0.0070]], 0.014);
+    }),
+    stallion: apart(() => {
+      cord([[-0.450, 0.968, 0, 0.020], [-0.370, 0.951, 0, 0.031], [-0.285, 0.935, 0, 0.033]], 0.050);
+      ell([-0.243, 0.930, 0], [0.019, 0.013, 0.012], -20, 0.018, { sub: true });     // the fold it opens with
+      ell([-0.510, 0.934, 0.025], [0.050, 0.041, 0.029], 10, 0.024);
+    })
+  };
+  E.SEXES = { mare: { name: 'Mare' }, stallion: { name: 'Stallion' } };
+
   // --------------------------------------------------------------- evaluation
   const smin = (a, b, k) => { if (k <= 0) return min(a, b); const h = max(k - abs(a - b), 0) / k; return min(a, b) - h * h * k * 0.25; };
   function evalOps(list, x, y, z) {
@@ -487,7 +504,7 @@
     return -smin(-d, y - 0.001, 0.007);     // flat soles, edges just rounded
   }
   const inBox = (b, x, y, z, r) => x > b.lo[0] - r && x < b.hi[0] + r && y > b.lo[1] - r && y < b.hi[1] + r && abs(z) > b.lo[2] - r && abs(z) < b.hi[2] + r;
-  const active = (x, y, z, r) => ops.filter(o => inBox(o.box, x, y, z, r));
+  const active = (all, x, y, z, r) => all.filter(o => inBox(o.box, x, y, z, r));
   /* Of a list, the ops that can still shape the surface within r of a point: a part that
      is further off than the nearest one by more than any blend reaches has no say there. */
   const BLEND = max(...ops.map(o => o.k || 0));
@@ -512,20 +529,12 @@
     return Float64Array.from(out);
   }
 
-  /* Surface nets on a rectilinear grid. Blocks far from the surface are skipped after
-     one sample; the vertices are then pulled onto the exact surface with Newton steps. */
   E.buildBody = async function (quality, onProgress) {
-    const q = quality === 'low' ? 1.45 : 1;
+    const [b, q] = quality === 'low' ? [1.8, 1.3] : [1, 1];   // for phones, wider cells: more so on body and legs than on the head
     const eye = EYE.c, nos = H(0.588, 0, 0);
-    const X = lines([[-0.99, -0.83, 0.0135 * q], [-0.83, -0.56, 0.0085 * q], [-0.56, 0.43, 0.0115 * q], [0.43, 0.70, 0.0085 * q], [0.70, 0.95, 0.0095 * q], [0.95, 1.12, 0.0095 * q], [1.12, eye[0] - 0.036, 0.0064 * q], [eye[0] - 0.036, eye[0] + 0.036, 0.0030 * q], [eye[0] + 0.036, nos[0] - 0.045, 0.0060 * q], [nos[0] - 0.045, 1.625, 0.0036 * q]]);
-    const Y = lines([[-0.02, 0.10, 0.0070 * q], [0.10, 0.74, 0.0090 * q], [0.74, 1.36, 0.0125 * q], [1.36, nos[1] + 0.045, 0.0040 * q], [nos[1] + 0.045, eye[1] - 0.032, 0.0066 * q], [eye[1] - 0.032, eye[1] + 0.032, 0.0030 * q], [eye[1] + 0.032, 2.04, 0.0070 * q]]);
+    const X = lines([[-0.99, -0.83, 0.0135 * b], [-0.83, -0.56, 0.0085 * b], [-0.56, 0.43, 0.0115 * b], [0.43, 0.70, 0.0085 * b], [0.70, 0.95, 0.0095 * b], [0.95, 1.12, 0.0095 * q], [1.12, eye[0] - 0.036, 0.0064 * q], [eye[0] - 0.036, eye[0] + 0.036, 0.0030 * q], [eye[0] + 0.036, nos[0] - 0.045, 0.0060 * q], [nos[0] - 0.045, 1.625, 0.0036 * q]]);
+    const Y = lines([[-0.02, 0.10, 0.0070 * q], [0.10, 0.74, 0.0090 * b], [0.74, 1.36, 0.0125 * b], [1.36, nos[1] + 0.045, 0.0040 * q], [nos[1] + 0.045, eye[1] - 0.032, 0.0066 * q], [eye[1] - 0.032, eye[1] + 0.032, 0.0030 * q], [eye[1] + 0.032, 2.04, 0.0070 * q]]);
     const half = lines([[0.0025, 0.036, 0.0052 * q], [0.036, 0.073, 0.0037 * q], [0.073, 0.125, 0.0052 * q], [0.125, 0.21, 0.0080 * q], [0.21, 0.36, 0.0130 * q]]);
-    const Z = new Float64Array(half.length * 2);
-    for (let i = 0; i < half.length; i++) { Z[half.length + i] = half[i]; Z[half.length - 1 - i] = -half[i]; }
-    const nx = X.length, ny = Y.length, nz = Z.length, mid = half.length;
-    const id = (i, j, k) => (i * ny + j) * nz + k;
-    const val = new Float32Array(nx * ny * nz).fill(1);
-    const B = 8;
     let tick = performance.now();
     const pipe = new MessageChannel();     // yields without the browser's timer throttling
     const breathe = async p => {
@@ -535,6 +544,32 @@
       tick = performance.now();
     };
 
+    return net(ops, X, Y, half, breathe);
+  };
+
+  /* A mare's or stallion's own parts: the body with them on, cut back to where they show.
+     lift is how far each vertex stands off the plain body. */
+  E.buildParts = async function (sex, quality) {
+    const q = quality === 'low' ? 1.45 : 1, full = await net([...ops, ...PARTS[sex]], lines([[-0.68, -0.14, 0.0065 * q]]), lines([[0.84, 1.03, 0.0060 * q]]), lines([[0.0025, 0.115, 0.0055 * q]]), async () => {});
+    const at = v => [full.position[v * 3], full.position[v * 3 + 1], full.position[v * 3 + 2]], lift = Float32Array.from({ length: full.count }, (_, v) => Math.max(0, E.field(...at(v))));
+    const kept = [], to = new Int32Array(full.count).fill(-1), index = [];
+    for (let i = 0; i < full.index.length; i += 3) {
+      const t = full.index.subarray(i, i + 3); if (Math.max(lift[t[0]], lift[t[1]], lift[t[2]]) < 0.0004) continue;
+      for (const v of t) { if (to[v] < 0) { to[v] = kept.length; kept.push(v); } index.push(to[v]); }
+    }
+    const take = (a, n) => Float32Array.from({ length: kept.length * n }, (_, i) => a[kept[Math.floor(i / n)] * n + i % n]);
+    return { position: take(full.position, 3), normal: take(full.normal, 3), ao: take(full.ao, 1), curve: take(full.curve, 1), lift: take(lift, 1), index: new Uint32Array(index), count: kept.length };
+  };
+
+  /* Surface nets on a rectilinear grid, symmetrical about z = 0. Blocks far from the surface are
+     skipped after one sample; the vertices are then pulled onto the exact surface with Newton steps. */
+  async function net(all, X, Y, half, breathe) {
+    const Z = new Float64Array(half.length * 2);
+    for (let i = 0; i < half.length; i++) { Z[half.length + i] = half[i]; Z[half.length - 1 - i] = -half[i]; }
+    const nx = X.length, ny = Y.length, nz = Z.length, mid = half.length;
+    const id = (i, j, k) => (i * ny + j) * nz + k;
+    const val = new Float32Array(nx * ny * nz).fill(1);
+    const B = 8;
     /* Sample in blocks of 8, then 4: one probe at the centre rules most of them out.
        Only z > 0 is evaluated; the far side is its mirror image. */
     const live = [];
@@ -559,7 +594,7 @@
       for (let i = bi; i < i1; i++) for (let j = bj; j < j1; j++) for (let k = bk; k < k1; k++) val[id(i, j, k)] = val[id(i, j, nz - 1 - k)] = evalOps(sub, X[i], Y[j], Z[k]);
     };
     for (let bi = 0; bi < nx; bi += B) {
-      for (let bj = 0; bj < ny; bj += B) for (let bk = mid; bk < nz; bk += B) visit(bi, bj, bk, B, ops);
+      for (let bj = 0; bj < ny; bj += B) for (let bk = mid; bk < nz; bk += B) visit(bi, bj, bk, B, all);
       await breathe(0.5 * bi / nx);
     }
 
@@ -606,7 +641,7 @@
     const near = (x, y, z) => {
       const i = Math.floor(x * 20), j = Math.floor(y * 20), k = Math.floor(abs(z) * 20), key = (i + 50) * 4e4 + (j + 50) * 200 + k;
       let l = cache.get(key);
-      if (!l) { const cx = (i + 0.5) / 20, cy = (j + 0.5) / 20, cz = (k + 0.5) / 20; cache.set(key, l = relevant(active(cx, cy, cz, 0.052), cx, cy, cz, 0.052)); }
+      if (!l) { const cx = (i + 0.5) / 20, cy = (j + 0.5) / 20, cz = (k + 0.5) / 20; cache.set(key, l = relevant(active(all, cx, cy, cz, 0.052), cx, cy, cz, 0.052)); }
       return l;
     };
     const TRI = [1, 0, -0.5, 0.8660254, -0.5, -0.8660254];   // three ways round, evenly spaced
@@ -652,7 +687,7 @@
       if ((v & 510) === 0) await breathe(0.5 + 0.5 * v / N);
     }
     return { position: P, normal: NRM, ao: AO, curve: CV, index: new Uint32Array(idx), count: N };
-  };
+  }
 
   /* Where a surface point sits on each loft. along/around are distances in metres,
      used to lay the coat's hair texture; dir is the loft's own direction there. */

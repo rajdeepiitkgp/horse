@@ -12,7 +12,7 @@
 
   const NODE = /* glsl */`
     attribute vec4 aG; attribute vec4 aR; attribute vec2 aC;   // guides a,b, blend, length | seed, layer, across, wave | lock
-    uniform sampler2D tGuide; uniform float uVol, uRoot, uWidth, uPixel, uWave, uCurtain;
+    uniform sampler2D tGuide; uniform float uVol, uRoot, uWidth, uPixel, uWave, uCurtain, uThick;
     vec3 fetch(float g, float x){ float i = clamp(floor(x), 0., ${COLS - 2}.); return mix(texelFetch(tGuide, ivec2(int(i), int(g)), 0).xyz, texelFetch(tGuide, ivec2(int(i)+1, int(g)), 0).xyz, x - i); }
     vec3 across(){ return normalize(mix(texelFetch(tGuide, ivec2(${COLS}, int(aG.x)), 0).xyz, texelFetch(tGuide, ivec2(${COLS}, int(aG.y)), 0).xyz, aG.z)); }
     vec3 outward(){ return normalize(mix(texelFetch(tGuide, ivec2(${COLS + 1}, int(aG.x)), 0).xyz, texelFetch(tGuide, ivec2(${COLS + 1}, int(aG.y)), 0).xyz, aG.z)); }
@@ -78,7 +78,7 @@
     const tex = new THREE.DataTexture(data, texW, guides.length, THREE.RGBAFormat, THREE.FloatType);
     tex.minFilter = tex.magFilter = THREE.NearestFilter; tex.generateMipmaps = false;
     const shared = {
-      tGuide: { value: tex }, uPixel: { value: 0.001 }, uRootC: { value: new THREE.Color() }, uTipC: { value: new THREE.Color() },
+      tGuide: { value: tex }, uPixel: { value: 0.001 }, uThick: { value: 1 }, uRootC: { value: new THREE.Color() }, uTipC: { value: new THREE.Color() },
       uSky: { value: new THREE.Color(0.5, 0.6, 0.8) }, uGround: { value: new THREE.Color(0.2, 0.2, 0.1) }, uGloss: { value: 1 }
     };
     let seed = 11; const R = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -113,7 +113,7 @@
             vec3 p = strand(t, sx, ox), q = strand(min(1., t + .03), sx, ox) - strand(max(0., t - .03), sx, ox);
             vec4 worldPosition = modelMatrix * vec4(p, 1.), mv = viewMatrix * worldPosition;
             vec3 T = normalize((viewMatrix * modelMatrix * vec4(q, 0.)).xyz), V = normalize(-mv.xyz);
-            float w = max(uWidth, uPixel * -mv.z * .62) * (1. - .82 * smoothstep(.55, 1., t)) * (.75 + .5 * aR.x);
+            float w = max(uWidth, uPixel * -mv.z * .62) * uThick * (1. - .82 * smoothstep(.55, 1., t)) * (.75 + .5 * aR.x);
             mv.xyz += normalize(cross(T, V)) * position.x * w;
             vT = T; vV = V; vO = normalize((viewMatrix * modelMatrix * vec4(ox, 0.)).xyz); vK = t; vSeed = aR.x; vLayer = aR.y;
             gl_Position = projectionMatrix * mv;
@@ -160,14 +160,19 @@
           }`
       });
       const depth = new THREE.ShaderMaterial({
-        side: THREE.DoubleSide, uniforms: Object.assign({}, shared, own),
+        side: THREE.DoubleSide, uniforms: Object.assign({}, shared, own, HI ? {} : { uThick: { value: 1.7 } }),
         vertexShader: `#include <common>\n${NODE}
           varying vec2 vZW; void main(){ vec3 sx = across(), ox = facing(position.y, sx), p = strand(position.y, sx, ox), q = strand(min(1., position.y + .03), sx, ox) - p;
           vec4 mv = viewMatrix * modelMatrix * vec4(p, 1.); vec3 T = normalize((viewMatrix * modelMatrix * vec4(q + 1e-5, 0.)).xyz);
-          mv.xyz += normalize(cross(T, vec3(0., 0., 1.))) * position.x * max(uWidth, .0022) * (1. - .7 * position.y); gl_Position = projectionMatrix * mv; vZW = gl_Position.zw; }`,
+          mv.xyz += normalize(cross(T, vec3(0., 0., 1.))) * position.x * max(uWidth, .0022) * uThick * (1. - .7 * position.y); gl_Position = projectionMatrix * mv; vZW = gl_Position.zw; }`,
         fragmentShader: '#include <common>\n#include <packing>\nvarying vec2 vZW; void main(){ gl_FragColor = packDepthToRGBA(vZW.x / vZW.y * .5 + .5); }'
       });
       const m = new THREE.Mesh(g, mat); m.frustumCulled = false; m.castShadow = true; m.receiveShadow = true; m.customDepthMaterial = depth;
+      m.userData.full = count;
+      if (!HI) {                                       // on a phone two strands in five, drawn thicker, cast the shadow
+        m.onBeforeShadow = () => { m.userData.shown = g.instanceCount; g.instanceCount = Math.min(g.instanceCount, Math.round(count * 0.4)); };
+        m.onAfterShadow = () => { g.instanceCount = m.userData.shown; };
+      }
       return m;
     }
 
@@ -175,10 +180,10 @@
     const mesh = (l, rows, cols) => {                                        // neighbours along and across a patch of guides
       const out = []; l.forEach((g, i) => { if (i % cols + 1 < cols) out.push([g, l[i + 1]]); if (i + cols < rows * cols) out.push([g, l[i + cols]]); }); return out;
     };
-    const group = new THREE.Group(), q = HI ? 1 : 0.55;
-    const maneMesh = strands(pairs(mane), Math.round(9400 * q), 18, { vol: 0.018, root: 0.021, width: 0.00054, wave: 0.0062, locks: 3, min: 0.44, vary: 0.26, curtain: true, bend: 1.8 });
-    const foreMesh = strands(mesh(fore, foreRows, foreCols), Math.round(2700 * q), 15, { vol: 0.012, root: 0.007, width: 0.00052, wave: 0.0055, locks: 2, min: 0.42, vary: 0.22, curtain: true, bend: 1.5 });
-    const tailMesh = strands(mesh(tail, rings, around), Math.round(5200 * q), 20, { vol: 0.026, root: 0.012, width: 0.00085, wave: 0.0140, locks: 2, min: 0.55 });
+    const group = new THREE.Group(), q = HI ? 1 : 0.55, joints = n => HI ? n : Math.round(n * 0.74);
+    const maneMesh = strands(pairs(mane), Math.round(9400 * q), joints(18), { vol: 0.018, root: 0.021, width: 0.00054, wave: 0.0062, locks: 3, min: 0.44, vary: 0.26, curtain: true, bend: 1.8 });
+    const foreMesh = strands(mesh(fore, foreRows, foreCols), Math.round(2700 * q), joints(15), { vol: 0.012, root: 0.007, width: 0.00052, wave: 0.0055, locks: 2, min: 0.42, vary: 0.22, curtain: true, bend: 1.5 });
+    const tailMesh = strands(mesh(tail, rings, around), Math.round(5200 * q), joints(20), { vol: 0.026, root: 0.012, width: 0.00085, wave: 0.0140, locks: 2, min: 0.55 });
     group.add(maneMesh, foreMesh, tailMesh);
 
     // -------------------------------------------------------------- simulation
@@ -317,6 +322,8 @@
 
     const still = { x: 0, z: 0 };
     const api = {
+      // Fewer strands, each a little thicker, for devices that need it: share from 0 to 1.
+      setDetail(share) { for (const m of group.children) m.geometry.instanceCount = Math.round(m.userData.full * share); shared.uThick.value = Math.pow(share, -0.6); },
       group, uniforms: shared, guides, meshes: [maneMesh, foreMesh, tailMesh],
       set(coat) { const c = E.COATS[coat]; shared.uRootC.value.set(c.hair); shared.uTipC.value.set(c.tip); shared.uGloss.value = c.gloss; },
       update(dt, M, wind = still) {

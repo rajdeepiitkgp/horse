@@ -298,6 +298,35 @@
     return g;
   };
 
+  /* Geometry for E.buildParts, to go on the same skeleton with the same coat. Each vertex
+     moves with the skin it hangs from. aCoat's last value runs from 3 to 4 as hair gives way to bare skin. */
+  E.buildPartGeometry = function (THREE, part, body) {
+    const N = part.count, P = part.position, tan = new Float32Array(N * 4), uv = new Float32Array(N * 2), hair = new Float32Array(N * 3), coat = new Float32Array(N * 4), si = new Uint8Array(N * 4), sw = new Float32Array(N * 4);
+    const curve = new Float32Array(N), bc = body.attributes.aCoat.array, bv = body.attributes.aCurve.array, bp = body.attributes.position.array, bi = body.attributes.skinIndex.array, bw = body.attributes.skinWeight.array, near = [], S = { i: [0, 0, 0, 0], w: [0, 0, 0, 0] };
+    for (let v = 0; v < bp.length / 3; v++) if (bp[v * 3] > -0.72 && bp[v * 3] < -0.10 && bp[v * 3 + 1] > 0.84 && bp[v * 3 + 1] < 1.08 && Math.abs(bp[v * 3 + 2]) < 0.16) near.push(v);
+    for (let v = 0; v < N; v++) {
+      const x = P[v * 3], y = P[v * 3 + 1], z = P[v * 3 + 2], lift = part.lift[v], n = [0, 1, 2].map(k => part.normal[v * 3 + k]);
+      weights(x, y, z, S); uv.set(S.uvA, v * 2); hair.set([S.uvB[0], S.uvB[1], S.mix], v * 3);
+      const d = S.flow[0] * n[0] + S.flow[1] * n[1] + S.flow[2] * n[2]; let t = S.flow.map((f, k) => f - d * n[k]), l = Math.hypot(...t);
+      if (l < 1e-3) { t = [n[1], -n[0], 0]; l = Math.hypot(...t) || 1; } tan.set([t[0] / l, t[1] / l, t[2] / l, 1], v * 4);
+      const py = y + lift, pz = z * (1 - 0.9 * smooth(0, 0.03, lift)), sum = {}; let best = 1e9, at = 0, W = 0, ao = 0, cv = 0;
+      for (const b of near) {
+        const r = (bp[b * 3] - x) ** 2 + (bp[b * 3 + 1] - py) ** 2 + (bp[b * 3 + 2] - pz) ** 2; if (r < best) { best = r; at = b; }
+        const w = 1 - r / 0.0005; if (w > 0) { W += w * w; ao += w * w * bc[b * 4]; cv += w * w * bv[b]; for (let k = b * 4; k < b * 4 + 4; k++) sum[bi[k]] = (sum[bi[k]] || 0) + w * w * bw[k]; }
+      }
+      if (!W) { W = 1; ao = bc[at * 4]; cv = bv[at]; for (let k = at * 4; k < at * 4 + 4; k++) sum[bi[k]] = (sum[bi[k]] || 0) + bw[k]; }
+      // At the rim it is shaded exactly like the body it lies on.
+      const own = smooth(0.0005, 0.014, lift); curve[v] = lerp(cv / W, part.curve[v], own);
+      coat.set([lerp(ao / W, part.ao[v], own), S.leg * smooth(0.02, 0, lift), 0, 3 + smooth(0.004, 0.034, lift)], v * 4);
+      const top = Object.entries(sum).sort((a, b) => b[1] - a[1]).slice(0, 4), all = top.reduce((a, e) => a + e[1], 0);
+      top.forEach(([b, w], k) => { si[v * 4 + k] = +b; sw[v * 4 + k] = w / all; });
+    }
+    const g = new THREE.BufferGeometry();
+    for (const [name, a, n] of [['position', P, 3], ['normal', part.normal, 3], ['tangent', tan, 4], ['uv', uv, 2], ['aHair', hair, 3], ['aCoat', coat, 4], ['aCurve', curve, 1], ['skinIndex', si, 4], ['skinWeight', sw, 4]]) g.setAttribute(name, new THREE.BufferAttribute(a, n));
+    g.setIndex(new THREE.BufferAttribute(part.index, 1));
+    return g;
+  };
+
   E.buildSkeleton = function (THREE) {
     const bones = JOINTS.map(j => { const b = new THREE.Bone(); b.name = j.n; return b; });
     JOINTS.forEach((j, i) => {
