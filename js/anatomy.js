@@ -485,9 +485,10 @@
       cord([[-0.440, 0.939, 0.032, 0.0105], [-0.436, 0.923, 0.034, 0.0070]], 0.014);
     }),
     stallion: apart(() => {
-      cord([[-0.450, 0.968, 0, 0.020], [-0.370, 0.951, 0, 0.031], [-0.285, 0.935, 0, 0.033]], 0.050);
-      ell([-0.243, 0.930, 0], [0.019, 0.013, 0.012], -20, 0.018, { sub: true });     // the fold it opens with
-      ell([-0.510, 0.934, 0.025], [0.050, 0.041, 0.029], 10, 0.024);
+      cord([[-0.440, 0.962, 0, 0.020], [-0.370, 0.940, 0, 0.029], [-0.315, 0.924, 0, 0.031], [-0.284, 0.922, 0, 0.026]], 0.045);   // a pouch of loose skin, slung lowest near the front,
+      ell([-0.238, 0.934, 0], [0.018, 0.008, 0.026], -20, 0.020, { sub: true });     // and the crease that parts its lip from the belly
+      cord([[-0.505, 0.955, 0.014, 0.018], [-0.508, 0.925, 0.020, 0.020]], 0.030);
+      ell([-0.510, 0.908, 0.024], [0.046, 0.040, 0.028], 10, 0.022);
     })
   };
   E.SEXES = { mare: { name: 'Mare' }, stallion: { name: 'Stallion' } };
@@ -558,7 +559,7 @@
       for (const v of t) { if (to[v] < 0) { to[v] = kept.length; kept.push(v); } index.push(to[v]); }
     }
     const take = (a, n) => Float32Array.from({ length: kept.length * n }, (_, i) => a[kept[Math.floor(i / n)] * n + i % n]);
-    return { position: take(full.position, 3), normal: take(full.normal, 3), ao: take(full.ao, 1), curve: take(full.curve, 1), lift: take(lift, 1), index: new Uint32Array(index), count: kept.length };
+    return { sex, position: take(full.position, 3), normal: take(full.normal, 3), ao: take(full.ao, 1), curve: take(full.curve, 1), lift: take(lift, 1), index: new Uint32Array(index), count: kept.length };
   };
 
   /* Surface nets on a rectilinear grid, symmetrical about z = 0. Blocks far from the surface are

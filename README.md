@@ -103,7 +103,7 @@ horses[1].motion.grazing = true;
 
 ## Versions
 
-This repository is meant to stay stable. `v1.1.0` is the reference version, so point other projects at that tag. Every push to `main` updates the live page.
+This repository is meant to stay stable. `v1.1.1` is the reference version, so point other projects at that tag. Every push to `main` updates the live page.
 
 ## Licence
 

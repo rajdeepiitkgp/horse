@@ -304,6 +304,7 @@
     const N = part.count, P = part.position, tan = new Float32Array(N * 4), uv = new Float32Array(N * 2), hair = new Float32Array(N * 3), coat = new Float32Array(N * 4), si = new Uint8Array(N * 4), sw = new Float32Array(N * 4);
     const curve = new Float32Array(N), bc = body.attributes.aCoat.array, bv = body.attributes.aCurve.array, bp = body.attributes.position.array, bi = body.attributes.skinIndex.array, bw = body.attributes.skinWeight.array, near = [], S = { i: [0, 0, 0, 0], w: [0, 0, 0, 0] };
     for (let v = 0; v < bp.length / 3; v++) if (bp[v * 3] > -0.72 && bp[v * 3] < -0.10 && bp[v * 3 + 1] > 0.84 && bp[v * 3 + 1] < 1.08 && Math.abs(bp[v * 3 + 2]) < 0.16) near.push(v);
+    const sheath = x => part.sex === 'stallion' && x > -0.455;   // coated down its sides, and bare only about the lip
     for (let v = 0; v < N; v++) {
       const x = P[v * 3], y = P[v * 3 + 1], z = P[v * 3 + 2], lift = part.lift[v], n = [0, 1, 2].map(k => part.normal[v * 3 + k]);
       weights(x, y, z, S); uv.set(S.uvA, v * 2); hair.set([S.uvB[0], S.uvB[1], S.mix], v * 3);
@@ -315,9 +316,9 @@
         const w = 1 - r / 0.0005; if (w > 0) { W += w * w; ao += w * w * bc[b * 4]; cv += w * w * bv[b]; for (let k = b * 4; k < b * 4 + 4; k++) sum[bi[k]] = (sum[bi[k]] || 0) + w * w * bw[k]; }
       }
       if (!W) { W = 1; ao = bc[at * 4]; cv = bv[at]; for (let k = at * 4; k < at * 4 + 4; k++) sum[bi[k]] = (sum[bi[k]] || 0) + bw[k]; }
-      // At the rim it is shaded exactly like the body it lies on.
+      // At the rim it is shaded exactly like the body it lies on. No crease goes quite black.
       const own = smooth(0.0005, 0.014, lift); curve[v] = lerp(cv / W, part.curve[v], own);
-      coat.set([lerp(ao / W, part.ao[v], own), S.leg * smooth(0.02, 0, lift), 0, 3 + smooth(0.004, 0.034, lift)], v * 4);
+      coat.set([lerp(ao / W, Math.hypot(part.ao[v], 0.45 * (1 - part.ao[v])), own), S.leg * smooth(0.02, 0, lift), 0, 3 + (sheath(x) ? 0.75 * smooth(0.040, 0.085, lift + 0.4 * (x + 0.31)) : smooth(0.004, 0.034, lift))], v * 4);
       const top = Object.entries(sum).sort((a, b) => b[1] - a[1]).slice(0, 4), all = top.reduce((a, e) => a + e[1], 0);
       top.forEach(([b, w], k) => { si[v * 4 + k] = +b; sw[v * 4 + k] = w / all; });
     }
