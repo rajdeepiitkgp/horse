@@ -83,7 +83,11 @@
     const shoulder = smooth(1.15, 0.35, blade) * smooth(0.04, 0.15, az) * 0.92;
     const thighR = Math.hypot((x + 0.56) / 0.31, (y - 1.10) / 0.33);
     const thigh = smooth(1.15, 0.45, thighR) * smooth(0.03, 0.13, az) * 0.92;
-    const upperF = Math.max(fore, x > 0.1 ? shoulder : 0), upperH = Math.max(hind, x < 0 ? thigh : 0);
+    /* The loose skin behind the elbow and in front of the stifle slides with the joint it
+       is slung from, over a hand's breadth or two. */
+    const girth = smooth(0.34, 0.03, Math.hypot((x - 0.42) * (x < 0.42 ? 0.92 : 1.3), (y - 0.96) * 0.95)) * smooth(0.03, 0.15, az) * 0.42;
+    const flank = smooth(0.36, 0.04, Math.hypot((x + 0.37) * (x > -0.37 ? 0.95 : 1.3), (y - 1.02) * 0.90)) * smooth(0.03, 0.15, az) * 0.40;
+    const upperF = Math.max(fore, x > 0 ? Math.max(shoulder, girth) : 0), upperH = Math.max(hind, x < 0.1 ? Math.max(thigh, flank) : 0);
 
     const rest = Math.max(0, 1 - head);
     const trunk = rest * (1 - upperF) * (1 - upperH);
@@ -141,6 +145,98 @@
     for (let i = 0; i < 4; i++) { S.i[i] = i < l.length ? BONE[l[i][0]] : 0; S.w[i] = i < l.length ? l[i][1] / sum : 0; }
   };
 
+  /* Where a limb leaves the trunk the skin is loose, and a leg swinging through its whole
+     stride must draw on a wide patch of it. Weights set by distance alone change too fast
+     there and the skin folds under itself, so they are let spread along the surface: each
+     vertex settles between its own weights and its neighbours', w - reach^2 * laplacian(w) = w0.
+     That is solved on cells two centimetres wide first, then finished on the vertices. */
+  const LOOSE = [[0.420, 0.960, 0.42, 0.120], [-0.480, 0.980, 0.48, 0.100]];   // x, y, radius, reach
+  const CELL = 0.02;
+
+  // A graph in rows: the neighbours of i are to[row[i]] up to to[row[i + 1]], with weights that add up to 1.
+  function graph(n, from, into, count) {
+    const row = new Uint32Array(n + 1), total = new Float64Array(n), to = new Uint32Array(from.length), part = new Float32Array(from.length);
+    for (let e = 0; e < from.length; e++) { row[from[e] + 1]++; total[from[e]] += count ? count[e] : 1; }
+    for (let i = 0; i < n; i++) row[i + 1] += row[i];
+    const at = row.slice();
+    for (let e = 0; e < from.length; e++) { const i = from[e], k = at[i]++; to[k] = into[e]; part[k] = (count ? count[e] : 1) / total[i]; }
+    return { n, row, to, part };
+  }
+  function settle({ n, row, to, part }, P, reach2, W0, W, B, passes, over) {
+    const gain = new Float32Array(n), sum = new Float64Array(B);
+    for (let i = 0; i < n; i++) {                        // reach over the spacing of the neighbours, both squared
+      let h = 0; for (let j = row[i]; j < row[i + 1]; j++) { const m = to[j] * 3; h += part[j] * ((P[i * 3] - P[m]) ** 2 + (P[i * 3 + 1] - P[m + 1]) ** 2 + (P[i * 3 + 2] - P[m + 2]) ** 2); }
+      gain[i] = h > 0 ? 4 * reach2[i] / h : 0;
+    }
+    for (let pass = 0; pass < passes; pass++) for (let q = 0; q < n; q++) {
+      const i = pass & 1 ? n - 1 - q : q, g = gain[i], o = i * B; if (g === 0) continue;
+      sum.fill(0);
+      for (let j = row[i]; j < row[i + 1]; j++) { const m = to[j] * B, p = part[j]; for (let k = 0; k < B; k++) sum[k] += p * W[m + k]; }
+      for (let k = 0; k < B; k++) W[o + k] += over * ((W0[o + k] + g * sum[k]) / (1 + g) - W[o + k]);
+    }
+  }
+
+  const OTHER = JOINTS.map(j => BONE[/R$/.test(j.n) ? j.n.slice(0, -1) + 'L' : /L$/.test(j.n) ? j.n.slice(0, -1) + 'R' : j.n]);
+
+  // Gives the left of a patch the weights of the right. False if the two do not match vertex for vertex.
+  function mirror(pos, count, si, sw, [cx, cy, r]) {
+    const place = v => (Math.round(pos[v * 3] * 4e3) * 16384 + Math.round(pos[v * 3 + 1] * 4e3)) * 16384 + Math.round(Math.abs(pos[v * 3 + 2]) * 4e3);
+    const right = new Map(), pairs = [];
+    for (const side of [1, -1]) for (let v = 0; v < count; v++) {
+      if (pos[v * 3 + 2] * side <= 0.01 || (pos[v * 3] - cx) ** 2 + (pos[v * 3 + 1] - cy) ** 2 >= r * r) continue;
+      if (side > 0) right.set(place(v), v); else pairs.push(v, right.get(place(v)));
+    }
+    if (pairs.includes(undefined)) return false;
+    for (let i = 0; i < pairs.length; i += 2) for (let k = 0; k < 4; k++) { const a = pairs[i] * 4 + k, b = pairs[i + 1] * 4 + k; sw[a] = sw[b]; si[a] = sw[b] ? OTHER[si[b]] : 0; }
+    return true;
+  }
+
+  function loosen(pos, nor, index, count, si, sw) {
+    for (const patch of LOOSE) for (const side of [1, -1]) {
+      const [cx, cy, r, reach] = patch;
+      if (side < 0 && mirror(pos, count, si, sw, patch)) continue;
+      // The patch, then the rim of vertices around it, which stay as they are.
+      const local = new Int32Array(count).fill(-1), verts = [], reach2 = [];
+      for (let v = 0; v < count; v++) {
+        const x = pos[v * 3] - cx, y = pos[v * 3 + 1] - cy, z = pos[v * 3 + 2] * side; if (z <= 0.01 || x * x + y * y >= r * r) continue;
+        local[v] = verts.length; verts.push(v); reach2.push((reach * smooth(r, r * 0.30, Math.hypot(x, y)) * smooth(0.01, 0.09, z)) ** 2);
+      }
+      const inside = verts.length, from = [], into = [];
+      for (let i = 0; i < index.length; i += 3) for (let e = 0; e < 3; e++) {    // a closed mesh meets each edge once from either end
+        const a = local[index[i + e]], v = index[i + (e + 1) % 3]; if (a < 0 || a >= inside) continue;
+        if (local[v] < 0) { local[v] = verts.length; verts.push(v); reach2.push(0); }
+        from.push(a); into.push(local[v]);
+      }
+      const n = verts.length, bones = [], slot = new Int16Array(JOINTS.length).fill(-1), P = new Float32Array(n * 3);
+      for (const v of verts) for (let k = v * 4; k < v * 4 + 4; k++) if (sw[k] > 0 && slot[si[k]] < 0) { slot[si[k]] = bones.length; bones.push(si[k]); }
+      const B = bones.length, W0 = new Float32Array(n * B), W = new Float32Array(n * B);
+      verts.forEach((v, i) => { for (let k = 0; k < 3; k++) P[i * 3 + k] = pos[v * 3 + k]; for (let k = v * 4; k < v * 4 + 4; k++) if (sw[k] > 0) W0[i * B + slot[si[k]]] = sw[k]; });
+
+      // The same on cells. Skin facing in and skin facing out never share one, so leg and belly stay apart.
+      const ids = new Map(), cell = new Uint32Array(n), links = new Map();
+      verts.forEach((v, i) => {
+        const key = ((Math.floor(P[i * 3] / CELL) + 128) * 256 + Math.floor(P[i * 3 + 1] / CELL)) * 128 + Math.floor(P[i * 3 + 2] * side / CELL) * 2 + (nor[v * 3 + 2] * side > 0 ? 1 : 0);
+        if (!ids.has(key)) ids.set(key, ids.size); cell[i] = ids.get(key);
+      });
+      const C = ids.size, size = new Float32Array(C), cP = new Float32Array(C * 3), cR = new Float32Array(C), c0 = new Float32Array(C * B);
+      for (let i = 0; i < n; i++) size[cell[i]]++;
+      for (let i = 0; i < n; i++) { const c = cell[i], f = 1 / size[c]; cR[c] += reach2[i] * f; for (let k = 0; k < 3; k++) cP[c * 3 + k] += P[i * 3 + k] * f; for (let k = 0; k < B; k++) c0[c * B + k] += W0[i * B + k] * f; }
+      for (let e = 0; e < from.length; e++) { const a = cell[from[e]], b = cell[into[e]]; if (a !== b) links.set(a * C + b, (links.get(a * C + b) || 0) + 1); }
+      const keys = [...links.keys()], cW = c0.slice();
+      settle(graph(C, keys.map(k => Math.floor(k / C)), keys.map(k => k % C), [...links.values()]), cP, cR, c0, cW, B, 80, 1.7);
+      for (let i = 0; i < n; i++) for (let k = 0; k < B; k++) W[i * B + k] = i < inside ? cW[cell[i] * B + k] : W0[i * B + k];
+      settle(graph(n, from, into), P, reach2, W0, W, B, 12, 1.3);
+
+      const order = bones.map((_, k) => k);
+      for (let i = 0; i < inside; i++) {
+        const o = i * B, v = verts[i] * 4; order.sort((p, q) => W[o + q] - W[o + p]);
+        const fifth = B > 4 ? Math.max(0, W[o + order[4]]) : 0; let t = 0;   // taken off the rest, so no bone drops out with a jump
+        for (let k = 0; k < 4 && k < B; k++) t += Math.max(0, W[o + order[k]] - fifth);
+        for (let k = 0; k < 4; k++) { const w = k < B ? Math.max(0, W[o + order[k]] - fifth) / t : 0; sw[v + k] = w; si[v + k] = w ? bones[order[k]] : 0; }
+      }
+    }
+  }
+
   /* Joins the body and ears into one geometry with skinning, hair direction and
      per-vertex coat data: aCoat = (occlusion, leg, head, inside of ear). */
   E.buildGeometry = function (THREE, body) {
@@ -165,6 +261,7 @@
       coat.set([body.ao[v] * (1 - 0.8 * Math.max(0, S.pit)), S.leg, S.head, S.pit], v * 4);
       put(v, S.flow);
     }
+    loosen(pos, nor, body.index, body.count, si, sw);
     const index = Array.from(body.index);
     let o = body.count;
     ears.forEach((e, k) => {

@@ -192,6 +192,7 @@
       uBreath: { value: 0 }, uFold: { value: 0 }, uTwitch: { value: new THREE.Vector4(0, 1.2, 0.3, 0) }, uTime: { value: 0 }
     };
     const mat = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.5, metalness: 0, anisotropy: 0.55, sheen: 0.35, sheenRoughness: 0.45, sheenColor: '#6b4a33', envMapIntensity: 1 });
+    mat.shadowSide = THREE.FrontSide;   // cast by the sunlit skin: from the far side, light would slip in where leg and belly touch
     mat.onBeforeCompile = s => {
       Object.assign(s.uniforms, u);
       s.vertexShader = s.vertexShader
@@ -254,7 +255,6 @@
             #endif
           }`);
     };
-    // The breathing and twitching skin must also shape the shadow.
     const api = { material: mat, uniforms: u };
     api.set = (coat, marks) => {
       const c = E.COATS[coat], m = E.MARKINGS[marks];
